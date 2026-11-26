@@ -1,0 +1,38 @@
+name: Графік відключень ЛОЕ
+
+on:
+  schedule:
+    # Кожні 10 хвилин. Хвилини зсунуті від :00, бо тоді GitHub найбільш завантажений.
+    - cron: "4,14,24,34,44,54 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: loe-tracker
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Перевірити графік
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LOE_GROUPS: ${{ vars.LOE_GROUPS || '3.1' }}
+        run: python3 loe_tracker.py
+
+      - name: Зберегти стан
+        run: |
+          if [ -n "$(git status --porcelain -- state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "Стан графіка відключень"
+            git push || { git pull --rebase && git push; }
+          fi
