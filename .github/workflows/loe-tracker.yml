@@ -5,6 +5,12 @@ on:
     # Кожні 10 хвилин. Хвилини зсунуті від :00, бо тоді GitHub найбільш завантажений.
     - cron: "4,14,24,34,44,54 * * * *"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "check — звичайна перевірка змін; report — надіслати поточний графік"
+        type: choice
+        default: check
+        options: [check, report]
 
 permissions:
   contents: write
@@ -25,9 +31,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           LOE_GROUPS: ${{ vars.LOE_GROUPS || '3.1' }}
-        run: python3 loe_tracker.py
+        run: python3 loe_tracker.py ${{ inputs.mode == 'report' && '--report' || '' }}
 
       - name: Зберегти стан
+        if: inputs.mode != 'report'
         run: |
           if [ -n "$(git status --porcelain -- state.json)" ]; then
             git config user.name "github-actions[bot]"

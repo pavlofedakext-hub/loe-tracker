@@ -320,5 +320,72 @@ class CliTests(unittest.TestCase):
             self.assertTrue(t.save_state(path, {"a": 2}))
 
 
+class ReportTests(unittest.TestCase):
+    """Ручний запит (--report): показує поточний графік, стану не торкається."""
+
+    def _report(self, data, error=None, now="2026-11-25T10:45"):
+        return t.build_report(data, error, at(now), GROUPS)
+
+    def test_report_shows_today_and_tomorrow(self):
+        data = payload(
+            schedule_html("25.11.2026", "20:25 24.11.2026", {"3.1": off("09:30-13:00")}),
+            schedule_html("26.11.2026", "09:10 25.11.2026", {"3.1": off("13:00-17:00")}),
+        )
+        message, log = self._report(data)
+        self.assertIn("Поточний графік", message)
+        self.assertIn("Сьогодні, ср 25.11: без світла 09:30–13:00", message)
+        self.assertIn("Завтра, чт 26.11: без світла 13:00–17:00", message)
+        # Позначка свіжості — найновіша з опублікованих.
+        self.assertIn("станом на 09:10 25.11", message)
+        self.assertEqual(len(log), 2)
+
+    def test_report_without_tomorrow(self):
+        data = payload(schedule_html("25.11.2026", "20:25 24.11.2026", {"3.1": off("09:30-13:00")}))
+        message, _ = self._report(data)
+        self.assertIn("Завтра, чт 26.11: графік ще не опубліковано", message)
+
+    def test_report_when_source_fails(self):
+        message, log = self._report(None, error="HTTP 403 Forbidden")
+        self.assertIn("Не вдалося отримати графік", message)
+        self.assertIn("HTTP 403 Forbidden", message)
+        self.assertIn("ПОМИЛКА: HTTP 403 Forbidden", log[0])
+
+    def test_report_does_not_touch_state(self):
+        """Головна гарантія: звіт не глушить і не дублює сповіщення про зміни."""
+        import os
+        import tempfile
+        from unittest import mock
+
+        sent = []
+        env = {"TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_CHAT_ID": "42", "LOE_GROUPS": "3.1"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            args = ["--report", "--fixture", str(FIXTURES / "menus_2026-11-25.json"),
+                    "--state", str(path), "--now", "2026-11-25T10:45"]
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(t, "send_telegram",
+                                      lambda token, chat, text: sent.append(text)):
+                self.assertEqual(t.main(args), 0)
+                self.assertEqual(len(sent), 1)
+                self.assertFalse(path.exists(), "ручний запит не повинен створювати стан")
+                # Повторний запит так само мовчки повертає графік.
+                self.assertEqual(t.main(args), 0)
+                self.assertEqual(len(sent), 2)
+                self.assertFalse(path.exists())
+
+    def test_report_returns_1_when_telegram_fails(self):
+        import os
+        from unittest import mock
+
+        def failing(token, chat, text):
+            raise t.TelegramError("HTTP 403 Forbidden")
+
+        env = {"TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_CHAT_ID": "42", "LOE_GROUPS": "3.1"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(t, "send_telegram", failing):
+            rc = t.main(["--report", "--fixture", str(FIXTURES / "menus_2026-11-25.json"),
+                         "--state", "/nonexistent/state.json", "--now", "2026-11-25T10:45"])
+        self.assertEqual(rc, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

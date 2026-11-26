@@ -323,8 +323,9 @@ def msg_reappeared(group, day, today, old, new, as_of) -> str:
     return text + _as_of_line(as_of)
 
 
-def msg_welcome(groups, values, today) -> str:
-    lines = ["✅ <b>Трекер графіків Львівобленерго запущено</b>"]
+def _schedule_lines(groups, values, today) -> list[str]:
+    """Рядки «• Сьогодні, ср 26.11: ...» для кожної групи на сьогодні й завтра."""
+    lines = []
     tomorrow = today + timedelta(days=1)
     for g in groups:
         lines.append(f"\nГрупа {g}:")
@@ -334,8 +335,33 @@ def msg_welcome(groups, values, today) -> str:
             label = label[:1].upper() + label[1:]
             val = values[g].get(day)
             lines.append(f"• {label}: {_inline(val) if val else 'графік ще не опубліковано'}")
+    return lines
+
+
+def msg_welcome(groups, values, today) -> str:
+    lines = ["✅ <b>Трекер графіків Львівобленерго запущено</b>"]
+    lines += _schedule_lines(groups, values, today)
     lines.append("\nНапишу, коли з’явиться графік на новий день або зміниться чинний.")
     return "\n".join(lines)
+
+
+def msg_report(groups, values, today, as_of: datetime | None = None) -> str:
+    """Відповідь на ручний запит: поточний графік без порівняння зі станом."""
+    lines = ["📊 <b>Поточний графік</b>"]
+    lines += _schedule_lines(groups, values, today)
+    if as_of:
+        lines.append(f"\n<i>станом на {as_of:%H:%M %d.%m}</i> · {SITE_LINK}")
+    else:
+        lines.append(f"\n{SITE_LINK}")
+    return "\n".join(lines)
+
+
+def msg_report_failed(error: str) -> str:
+    return (
+        "⚠️ <b>Не вдалося отримати графік</b>\n"
+        f"Помилка: {_esc(error)}\n"
+        f"Спробуйте ще раз за кілька хвилин або гляньте {SITE_LINK}."
+    )
 
 
 def msg_first_run_failed(error: str) -> str:
@@ -509,6 +535,35 @@ def process(state: dict | None, payload, error: str | None, now: datetime, group
     return state, messages, log
 
 
+def build_report(payload, error: str | None, now: datetime, groups: list[str]):
+    """Чиста функція ручного запиту: повертає (повідомлення, рядки логу).
+
+    Стан не читається й не змінюється — звіт показує те, що на сайті просто зараз,
+    тож він не глушить і не дублює звичайні сповіщення про зміни.
+    """
+    today = now.date()
+    snapshot: dict[date, dict] = {}
+    values: dict[str, dict[date, dict]] = {}
+    if error is None:
+        try:
+            snapshot = build_snapshot(payload, today)
+            values = {g: {d: group_value(info, g) for d, info in snapshot.items()} for g in groups}
+        except SourceError as e:
+            error = str(e)
+    if error is not None:
+        return msg_report_failed(error), [f"ПОМИЛКА: {error}"]
+
+    log = [
+        f"група {g}, {day:%d.%m}: {short(values[g][day])}"
+        for g in groups
+        for day in sorted(values[g])
+    ]
+    if not snapshot:
+        log.append("на сайті зараз немає графіків на сьогодні чи завтра")
+    as_of = max((i["as_of"] for i in snapshot.values() if i["as_of"]), default=None)
+    return msg_report(groups, values, today, as_of), log
+
+
 # ───────────────────────────── введення/виведення ─────────────────────────────
 
 def fetch_payload():
@@ -639,6 +694,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixture", type=Path, help="взяти відповідь API з JSON-файлу")
     parser.add_argument("--state", type=Path, help="шлях до файлу стану")
     parser.add_argument("--now", help="поточний час для перевірок, ISO 8601 (київський час)")
+    parser.add_argument("--report", action="store_true",
+                        help="ручний запит: надіслати поточний графік, не змінюючи стан")
     args = parser.parse_args(argv)
 
     groups = parse_groups(os.environ.get("LOE_GROUPS") or DEFAULT_GROUPS)
@@ -658,6 +715,23 @@ def main(argv: list[str] | None = None) -> int:
         payload = load_fixture(args.fixture) if args.fixture else fetch_payload()
     except SourceError as e:
         error = str(e)
+
+    if args.report:
+        message, log = build_report(payload, error, now, groups)
+        print(f"[{now:%Y-%m-%d %H:%M} Київ] ручний запит; групи: {', '.join(groups)}")
+        for line in log:
+            print("  " + line)
+        if args.dry_run:
+            print("\n--- повідомлення ---\n" + message)
+            print("\n(dry-run: нічого не надіслано)")
+            return 0
+        try:
+            send_telegram(token, chat_id, message)
+        except TelegramError as e:
+            print(f"ПОМИЛКА: {e}", file=sys.stderr)
+            return 1
+        print("Звіт надіслано; стан не змінювався")
+        return 0
 
     new_state, messages, log = process(load_state(state_path), payload, error, now, groups)
 
