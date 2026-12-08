@@ -11,7 +11,10 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
-import { buildReport, inlineValue, fmtDuration, dayLabel, shiftDay } from "./worker.js";
+import {
+  buildReport, inlineValue, fmtDuration, dayLabel, shiftDay,
+  dispatchRequest, shouldAlert,
+} from "./worker.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -91,4 +94,46 @@ test("buildReport екранує HTML у тексті оголошення", () 
     groups: { "3.1": { "2026-11-26": { intervals: null, text: "скасовано <b>усе</b>" } } },
   };
   assert.match(buildReport(state, "2026-11-26"), /скасовано &lt;b&gt;усе&lt;\/b&gt;/);
+});
+
+// ───────────────────────── планувальник ─────────────────────────
+
+const ENV = {
+  GITHUB_REPO: "pavlofedakext-hub/loe-tracker",
+  WORKFLOW_FILE: "loe-tracker.yml",
+  GITHUB_REF: "main",
+  GITHUB_TOKEN: "ghp_test",
+};
+
+test("dispatchRequest б'є в правильний endpoint GitHub", () => {
+  const [url, init] = dispatchRequest(ENV);
+  assert.equal(
+    url,
+    "https://api.github.com/repos/pavlofedakext-hub/loe-tracker" +
+      "/actions/workflows/loe-tracker.yml/dispatches"
+  );
+  assert.equal(init.method, "POST");
+  assert.equal(init.headers.Authorization, "Bearer ghp_test");
+  assert.equal(init.headers["X-GitHub-Api-Version"], "2022-11-28");
+});
+
+test("dispatchRequest просить звичайну перевірку, а не звіт", () => {
+  const [, init] = dispatchRequest(ENV);
+  // mode: report надіслав би повідомлення щоп'ять хвилин.
+  assert.deepEqual(JSON.parse(init.body), { ref: "main", inputs: { mode: "check" } });
+});
+
+test("dispatchRequest без GITHUB_REF типово бере main", () => {
+  const [, init] = dispatchRequest({ ...ENV, GITHUB_REF: undefined });
+  assert.equal(JSON.parse(init.body).ref, "main");
+});
+
+test("shouldAlert пропускає не більше одного попередження на годину", () => {
+  // Worker не має пам'яті між запусками, тож частоту обмежує годинник.
+  const fired = [];
+  for (let m = 0; m < 60; m += 5) {
+    const t = `2026-12-08T14:${String(m).padStart(2, "0")}:00Z`;
+    if (shouldAlert(Date.parse(t))) fired.push(m);
+  }
+  assert.deepEqual(fired, [0]);
 });

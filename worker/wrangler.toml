@@ -2,12 +2,22 @@ name = "loe-tracker-bot"
 main = "worker.js"
 compatibility_date = "2026-01-01"
 
+# Справжній планувальник трекера. GitHub виконує `schedule:` у workflow за
+# залишковим принципом (реально 1–4 запуски на добу замість 144), тому розклад
+# тримає Cloudflare, а GitHub лише виконує роботу на вимогу.
+[triggers]
+crons = ["*/5 * * * *"]
+
 [vars]
-# Розібраний графік, який комітить GitHub Actions. Підставте свій логін,
-# якщо форкнули репозиторій.
+GITHUB_REPO = "pavlofedakext-hub/loe-tracker"
+WORKFLOW_FILE = "loe-tracker.yml"
+GITHUB_REF = "main"
+
+# Розібраний графік для команди /зараз (потрібен лише якщо вмикаєте webhook).
 STATE_URL = "https://raw.githubusercontent.com/pavlofedakext-hub/loe-tracker/main/state.json"
 
 # Секрети задаються окремо, у файл їх не пишемо:
-#   wrangler secret put TELEGRAM_BOT_TOKEN
+#   wrangler secret put GITHUB_TOKEN        # fine-grained, лише цей репозиторій, actions: write
+#   wrangler secret put TELEGRAM_BOT_TOKEN  # щоб попереджати, якщо планувальник зламається
 #   wrangler secret put TELEGRAM_CHAT_ID
-#   wrangler secret put WEBHOOK_SECRET
+#   wrangler secret put WEBHOOK_SECRET      # лише для команди /зараз
