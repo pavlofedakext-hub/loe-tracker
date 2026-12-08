@@ -144,7 +144,69 @@ async function sendMessage(token, chatId, text) {
   });
 }
 
+// ───────────────────────── планувальник (cron) ─────────────────────────
+//
+// GitHub виконує `schedule:` у workflow за залишковим принципом: з 144 запланованих
+// запусків на добу реально відбувалося 1–4, з медіанним проміжком ~9 годин.
+// Тому розклад тримає Cloudflare, а GitHub лише виконує роботу на вимогу —
+// запуски через workflow_dispatch стартують одразу.
+
+/** Повертає [url, init] для POST /actions/workflows/{file}/dispatches. */
+function dispatchRequest(env) {
+  const url = `https://api.github.com/repos/${env.GITHUB_REPO}` +
+    `/actions/workflows/${env.WORKFLOW_FILE}/dispatches`;
+  return [url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "loe-tracker-cron",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ ref: env.GITHUB_REF || "main", inputs: { mode: "check" } }),
+  }];
+}
+
+/**
+ * Чи можна зараз слати попередження про поломку планувальника.
+ * Worker не має пам'яті між запусками, тож обмежуємо частоту за годинником:
+ * інакше неправильний токен слав би 288 однакових повідомлень на добу.
+ */
+function shouldAlert(scheduledTime) {
+  return new Date(scheduledTime).getUTCMinutes() === 0;
+}
+
+async function runScheduled(scheduledTime, env) {
+  const [url, init] = dispatchRequest(env);
+  let resp;
+  try {
+    resp = await fetch(url, init);
+  } catch (e) {
+    return reportFailure(`мережева помилка: ${e.message}`, scheduledTime, env);
+  }
+  if (resp.status === 204) return; // GitHub підтверджує dispatch саме так
+  const detail = (await resp.text().catch(() => "")).slice(0, 300);
+  await reportFailure(`HTTP ${resp.status} від GitHub API ${detail}`, scheduledTime, env);
+}
+
+async function reportFailure(reason, scheduledTime, env) {
+  console.error(`dispatch не вдався: ${reason}`);
+  if (!shouldAlert(scheduledTime) || !env.TELEGRAM_BOT_TOKEN) return;
+  await sendMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    env.TELEGRAM_CHAT_ID,
+    "⚠️ <b>Планувальник не зміг запустити перевірку</b>\n" +
+      `${esc(reason)}\n\nПоки це триває, сповіщення про зміни графіка не приходитимуть.`
+  );
+}
+
 export default {
+  // Cloudflare викликає це за розкладом із [triggers] у wrangler.toml.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runScheduled(event.scheduledTime, env));
+  },
+
   async fetch(request, env) {
     if (request.method !== "POST") return new Response("ok");
 
@@ -190,4 +252,4 @@ export default {
 };
 
 // Для test.mjs: перевіряє, що форматування збігається з loe_tracker.py.
-export { buildReport, inlineValue, fmtDuration, dayLabel, shiftDay };
+export { buildReport, inlineValue, fmtDuration, dayLabel, shiftDay, dispatchRequest, shouldAlert };
